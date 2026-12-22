@@ -17,10 +17,22 @@ tasks:
       - >
         C:/Windows/System32/tar.exe
         --exclude=.git
+        --exclude=.vscode
+        --exclude=.rpi-sysroot
+        --exclude=.clangd
         --exclude=build
         --exclude=docs
         --exclude=*.log
         -cf - . | ssh {{.RPI_HOST}} "mkdir -p {{.RPI_DIR}} && tar -xmf - -C {{.RPI_DIR}}"
+
+  sync-headers:
+    desc: Pull Linux/RPi5 system headers into .rpi-sysroot for local IDE IntelliSense
+    cmds:
+      - powershell -NoProfile -Command "New-Item -ItemType Directory -Force -Path '.rpi-sysroot' | Out-Null"
+      - >
+        ssh {{.RPI_HOST}}
+        "GCC_VER=\$(g++ -dumpversion | cut -d. -f1) && tar -chzf - -C / usr/include usr/lib/gcc/aarch64-linux-gnu/\${GCC_VER}/include usr/local/include"
+        | C:/Windows/System32/tar.exe -xzf - -C .rpi-sysroot
 
   build:
     desc: Configure and compile project on RPi5

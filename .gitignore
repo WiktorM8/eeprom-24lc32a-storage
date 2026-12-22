@@ -29,3 +29,5 @@ i2c_probe
 
 .vscode/
 .idea/
+.rpi-sysroot/
+.clangd
