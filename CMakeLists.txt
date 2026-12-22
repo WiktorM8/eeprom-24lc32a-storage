@@ -10,6 +10,20 @@ add_executable(eeprom_app
     src/main.cpp
 )
 
+add_library(i2c_driver STATIC
+    src/drivers/bus/i2c/i2cDriver.h
+    src/drivers/bus/i2c/i2cDriver.cpp
+)
+
+target_include_directories(i2c_driver PUBLIC src)
+target_compile_options(i2c_driver PRIVATE
+    -Wall
+    -Wextra
+    -Wpedantic
+)
+
+target_link_libraries(eeprom_app PRIVATE i2c_driver)
+
 target_compile_options(eeprom_app PRIVATE
     -Wall
     -Wextra
