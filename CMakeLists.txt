@@ -22,7 +22,20 @@ target_compile_options(i2c_driver PRIVATE
     -Wpedantic
 )
 
-target_link_libraries(eeprom_app PRIVATE i2c_driver)
+add_library(gpio_driver STATIC
+    src/drivers/bus/gpio/gpioDriver.h
+    src/drivers/bus/gpio/gpioDriver.cpp
+)
+
+target_include_directories(gpio_driver PUBLIC src)
+target_compile_options(gpio_driver PRIVATE
+    -Wall
+    -Wextra
+    -Wpedantic
+)
+target_link_libraries(gpio_driver PUBLIC gpiod)
+
+target_link_libraries(eeprom_app PRIVATE i2c_driver gpio_driver)
 
 target_compile_options(eeprom_app PRIVATE
     -Wall
