@@ -1,25 +1,34 @@
+#include "drivers/device/eeprom24LC32A/eeprom24LC32A.h"
 #include <iostream>
-#include "drivers/bus/i2c/i2cDriver.h"
-#include "drivers/bus/gpio/gpioDriver.h"
-#include "config/config.h"
 #include <chrono>
 #include <thread>
 
 int main(int argc, char* argv[]) {
-    I2CDriver i2cDriver = I2CDriver(kI2CBus);
-    i2cDriver.Initialize();
+    Eeprom24LC32A eeprom;
+    eeprom.Initialize();
 
-    if (i2cDriver.Probe(kI2CEepromAddress)) {
-        std::cout << "Jej i2c" << "\n";
-    } else {
-        std::cout << "Noooo i2c" << "\n";
+    uint8_t data_to_write[6] = {0x11, 0x22, 0x33, 0x44, 0x55, 0x66};
+    if (eeprom.write(data_to_write, 30)) {
+        std::cout << "============== Zapisano dane ===================\n";
     }
 
-    GpioDriver gpioDriver = GpioDriver(kGpioChip);
-    gpioDriver.Initialize();
-    gpioDriver.RegisterPin(kPinWP, Direction::OUTPUT, PinState::HIGH, "WP");
-    std::cout << gpioDriver.ReadPin(kPinWP).value_or(PinState::LOW) << "\n";
-    gpioDriver.WritePin(kPinWP, PinState::LOW);
-    std::cout << gpioDriver.ReadPin(kPinWP).value_or(PinState::LOW) << "\n";
-    std::this_thread::sleep_for(std::chrono::seconds(2));
+    uint8_t buffer[6];
+    if (eeprom.read(buffer, 30)) {
+        std::cout << "============== Odczytano dane ===================\n";
+        for (uint8_t val : buffer) {
+            std::cout << std::hex << static_cast<int>(val) << std::dec << " ";
+        }
+        std::cout << "\n";
+    }
+
+    auto data_opt = eeprom.dumpMemory();
+    std::array<uint8_t, 4096> data = data_opt.value();
+
+    int counter = 0;
+    for (uint8_t byte : data) {
+        std::cout << static_cast<int>(byte) << " ";
+        if (counter >= 15) std::cout << "\n";
+        counter++;
+        counter %= 16;
+    }
 }
