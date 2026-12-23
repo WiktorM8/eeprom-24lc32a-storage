@@ -11,6 +11,7 @@ namespace {
     static constexpr size_t kPageSize = 32;
     static constexpr int kWaitMicroseconds = 500;
     static constexpr int kMaxWaitRetries = 25; // margin 2.5 times maximum catalog note value
+    static constexpr uint8_t kEmptyValue = 0xFF;
 }
 
 Eeprom24LC32A::Eeprom24LC32A()
@@ -134,6 +135,12 @@ bool Eeprom24LC32A::writeChunk(std::span<const uint8_t> data, uint16_t address) 
         return false;
     }
 
+    uint8_t current[kPageSize];
+    if (read(std::span(current, data.size()), address) &&
+        std::equal(data.begin(), data.end(), current)) {
+        return true;
+    }
+
     uint8_t tx[2 + kPageSize];
     if (!prepareAddress(tx, address)) {
         return false;
@@ -205,4 +212,12 @@ bool Eeprom24LC32A::write(std::span<const uint8_t> data) {
     }
 
     return true;
+}
+
+bool Eeprom24LC32A::eraseAll() {
+    uint8_t fill = kEmptyValue;
+    std::array<uint8_t, kMemorySize> empty;
+    empty.fill(fill);
+
+    return write(empty, 0x0000);
 }

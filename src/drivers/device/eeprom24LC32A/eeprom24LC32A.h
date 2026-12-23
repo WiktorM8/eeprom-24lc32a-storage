@@ -28,4 +28,5 @@ class Eeprom24LC32A {
     std::optional<std::array<uint8_t, 4096>> dumpMemory();
     bool write(std::span<const uint8_t> data, uint16_t address);
     bool write(std::span<const uint8_t> data);
+    bool eraseAll();
 };
