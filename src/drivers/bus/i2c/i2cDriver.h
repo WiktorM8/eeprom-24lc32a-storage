@@ -17,4 +17,5 @@ class I2CDriver {
 
   bool Write(uint8_t address, std::span<const uint8_t> data);
   bool Read(uint8_t address, std::span<uint8_t> buffer);
+  bool WriteRead(uint8_t address, std::span<const uint8_t> tx, std::span<uint8_t> rx);
 };

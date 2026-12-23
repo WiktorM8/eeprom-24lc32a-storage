@@ -3,6 +3,7 @@
 #include <cstring>
 #include <fcntl.h>
 #include <iostream>
+#include <linux/i2c.h>
 #include <linux/i2c-dev.h>
 #include <sys/ioctl.h>
 #include <unistd.h>
@@ -85,6 +86,39 @@ bool I2CDriver::Read(uint8_t address, std::span<uint8_t> buffer) {
         return false;
     }
     if (static_cast<size_t>(bytes_read) != buffer.size()) {
+        return false;
+    }
+
+    return true;
+}
+
+bool I2CDriver::WriteRead(uint8_t address, std::span<const uint8_t> tx, std::span<uint8_t> rx) {
+    if (fd < 0) {
+        return false;
+    }
+
+    if (tx.empty() || rx.empty()) {
+        return false;
+    }
+
+    struct i2c_msg msgs[2];
+    // Write message
+    msgs[0].addr = address;
+    msgs[0].flags = 0; // write
+    msgs[0].len = static_cast<uint16_t>(tx.size());
+    msgs[0].buf = const_cast<uint8_t*>(tx.data());
+
+    // Read message
+    msgs[1].addr = address;
+    msgs[1].flags = I2C_M_RD;
+    msgs[1].len = static_cast<uint16_t>(rx.size());
+    msgs[1].buf = rx.data();
+
+    struct i2c_rdwr_ioctl_data data;
+    data.msgs = msgs;
+    data.nmsgs = 2;
+
+    if (ioctl(fd, I2C_RDWR, &data) != 2) {
         return false;
     }
 
