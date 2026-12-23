@@ -42,3 +42,51 @@ bool I2CDriver::Probe(uint8_t address) {
     ssize_t bytes_read = read(fd, &dummy, 1);
     return bytes_read == 1;
 }
+
+bool I2CDriver::Write(uint8_t address, std::span<const uint8_t> data) {
+    if (fd < 0) {
+        return false;
+    }
+
+    if (ioctl(fd, I2C_SLAVE, address) < 0) {
+        return false;
+    }
+
+    if (data.empty()) {
+        return true;
+    }
+
+    ssize_t bytes_written = write(fd, data.data(), data.size());
+    if (bytes_written < 0) {
+        return false;
+    }
+    if (static_cast<size_t>(bytes_written) != data.size()) {
+        return false;
+    }
+
+    return true;
+}
+
+bool I2CDriver::Read(uint8_t address, std::span<uint8_t> buffer) {
+    if (fd < 0) {
+        return false;
+    }
+
+    if (ioctl(fd, I2C_SLAVE, address) < 0) {
+        return false;
+    }
+
+    if (buffer.empty()) {
+        return true;
+    }
+
+    ssize_t bytes_read = read(fd, buffer.data(), buffer.size());
+    if (bytes_read < 0) {
+        return false;
+    }
+    if (static_cast<size_t>(bytes_read) != buffer.size()) {
+        return false;
+    }
+
+    return true;
+}
