@@ -1,88 +1,156 @@
 \documentclass[11pt, a4paper]{article}
-\usepackage[a4paper, margin=2.5cm]{geometry}
+\usepackage[a4paper, margin=2.2cm]{geometry}
 \usepackage[utf8]{inputenc}
 \usepackage[T1]{fontenc}
 \usepackage{lmodern}
 \usepackage[polish]{babel}
+\usepackage{amsmath}
 \usepackage{enumitem}
-\setlist[itemize]{label=-}
+\setlist[itemize]{label=-, itemsep=2pt, topsep=4pt}
 \usepackage{booktabs}
 \usepackage{tabularx}
+\usepackage{array}
 \usepackage{xcolor}
 \usepackage[hidelinks]{hyperref}
 
 \definecolor{accent}{RGB}{30, 64, 124}
 \definecolor{muted}{RGB}{95, 105, 120}
 
-\title{\textbf{\color{accent}Wstępna koncepcja podziału pamięci EEPROM 24LC32A}\\
-\large Projekt systemu przechowywania konfiguracji i logów zdarzeń na Raspberry Pi 5}
-\author{Wersja robocza -- Etap 1}
-\date{22.11.2026}
+\title{\textbf{\color{accent}Specyfikacja binarnego układu pamięci EEPROM 24LC32A}\\
+\large Mini system plików z partycją konfiguracyjną i buforem kołowym zdarzeń}
+\author{Wersja 1.0 -- Specyfikacja docelowa}
+\date{23.12.2026}
 
 \begin{document}
 
 \maketitle
 
 \section{Założenia sprzętowe układu 24LC32A}
-Układ \textbf{24LC32A} to szeregowa pamięć nieulotna EEPROM komunikująca się po magistrali \textbf{I2C}, o łącznej pojemności \textbf{32 Kbit}, czyli \textbf{4096 bajtów (4 KB)}. Projektując układ danych, należy uwzględnić następujące ograniczenia sprzętowe:
+Układ \textbf{24LC32A} to szeregowa pamięć nieulotna EEPROM komunikująca się po magistrali \textbf{I2C} (adres \texttt{0x50}), o pojemności \textbf{32 Kbit}, czyli \textbf{4096 bajtów (4 KB)}. Specyfikacja uwzględnia wszystkie ograniczenia sprzętowe kostki:
 
 \begin{itemize}
-    \item \textbf{Zakres adresowy:} 12-bitowy adres wewnętrzny od \texttt{0x0000} do \texttt{0x0FFF} (przesyłany jako 2 bajty po I2C).
-    \item \textbf{Stronicowanie (Page Write):} pamięć jest podzielona na strony po \textbf{32 bajty} (łącznie 128 stron). Zapis ciągły nie może przekroczyć granicy strony (nastąpiłoby zawinięcie i nadpisanie początku tej samej strony).
-    \item \textbf{Czas cyklu zapisu:} do \textbf{5 ms} po wysłaniu warunku STOP; przed kolejną operacją wymagane jest odczekanie lub odpytywanie gotowości układu (\textit{ACK polling}).
-    \item \textbf{Ochrona przed zapisem (WP):} pin sprzętowy sterowany z GPIO Raspberry Pi 5 (poprzez \texttt{libgpiod}) -- stan wysoki blokuje zapis, stan niski umożliwia modyfikację pamięci.
+    \item \textbf{Zakres adresowy:} 12-bitowy adres wewnętrzny \texttt{0x0000 -- 0x0FFF} przesyłany po I2C jako 2 bajty w kolejności \textit{Big-Endian}.
+    \item \textbf{Stronicowanie (Page Write):} pamięć jest podzielona na \textbf{128 stron po 32 bajty}. Pojedynczy zapis nie może przekroczyć granicy 32-bajtowej strony (nastąpiłoby zawinięcie licznika i nadpisanie początku tej samej strony).
+    \item \textbf{Cykl zapisu i ACK polling:} zapis strony trwa do \textbf{5 ms}; sterownik odpytuje gotowość układu metodą \textit{ACK polling} oraz pomija zapis stron niezmienionych (\textit{read-before-write}), ograniczając zużycie komórek (żywotność ok. $10^6$ cykli na stronę).
+    \item \textbf{Ochrona przed zapisem (WP):} pin sprzętowy sterowany z GPIO Raspberry Pi 5 (\texttt{GPIO17} przez \texttt{libgpiod}) -- domyślnie w stanie \texttt{HIGH} (zapis zablokowany), przełączany na \texttt{LOW} wyłącznie na czas zapisu pojedynczej porcji danych.
+    \item \textbf{Stan czystej pamięci:} fabrycznie oraz po operacji czyszczenia (\texttt{eraseAll}) wszystkie komórki zawierają wartość \texttt{0xFF}.
+    \item \textbf{Kolejność bajtów (Endianness):} wszystkie wielobajtowe pola w strukturach binarnych zapisywane są w kolejności \textbf{Little-Endian} (natywnej dla ARM64 / Raspberry Pi 5 oraz mikrokontrolerów ARM/ESP).
 \end{itemize}
 
-\section{Proponowany podział przestrzeni 4096 bajtów}
-Cała przestrzeń adresowa zostaje podzielona na trzy logiczne obszary dopasowane do rozmiaru stron 32-bajtowych, co ułatwia ich niezależną aktualizację oraz weryfikację integralności.
+\section{Ogólny podział przestrzeni 4096 bajtów}
+Cała przestrzeń adresowa zostaje podzielona na trzy logiczne partycje wyrównane do granic 32-bajtowych stron (1 + 4 + 123 = 128 stron):
 
-\vspace{0.3cm}
+\vspace{0.25cm}
 \noindent
-\begin{tabularx}{\textwidth}{@{} l l l X @{}}
+\begin{tabularx}{\textwidth}{@{} l l l l X @{}}
 \toprule
-\textbf{Obszar} & \textbf{Zakres adresów} & \textbf{Rozmiar} & \textbf{Przeznaczenie i zabezpieczenie} \\
+\textbf{Partycja} & \textbf{Zakres adresów} & \textbf{Strony} & \textbf{Rozmiar} & \textbf{Przeznaczenie i ochrona} \\
 \midrule
-\textbf{Superblock} & \texttt{0x0000 -- 0x001F} & 32 B (1 strona) & Metadane struktury: \textit{magic bytes}, wersja formatu, flagi stanu, granice sekcji oraz suma kontrolna \textbf{CRC16}. \\
+\textbf{Superblock} & \texttt{0x0000 -- 0x001F} & 0 (1 str.) & 32 B & Nagłówek formatu, układ partycji, sygnatura \textit{magic}, suma kontrolna \textbf{CRC-16}. \\
 \addlinespace
-\textbf{Konfiguracja} & \texttt{0x0020 -- 0x00FF} & 224 B (7 stron) & Parametry pracy aplikacji, progi/ustawienia oraz suma kontrolna \textbf{CRC16} dla całego bloku konfiguracyjnego. \\
+\textbf{Konfiguracja} & \texttt{0x0020 -- 0x009F} & 1--4 (4 str.) & 128 B & Spakowane parametry binarne (126 B wg schematu w kodzie) + \textbf{CRC-16} (2 B). \\
 \addlinespace
-\textbf{Bufor kołowy logów} & \texttt{0x0100 -- 0x0FFF} & 3840 B (120 stron) & Cykliczny zapis wpisów zdarzeń (rekordy o stałej długości) z sumą kontrolną \textbf{CRC8} w każdym rekordzie. \\
+\textbf{Bufor logów} & \texttt{0x00A0 -- 0x0FFF} & 5--127 (123 str.) & 3936 B & Bufor kołowy: \textbf{246 rekordów po 16 B} (2 rekordy na stronę), każdy z własnym \textbf{CRC-8}. \\
 \bottomrule
 \end{tabularx}
-\vspace{0.3cm}
+\vspace{0.25cm}
+
+\section{Szczegółowy układ binarny partycji}
+
+\subsection{Superblock (\texttt{0x0000 -- 0x001F}, 32 B)}
+Superblock zajmuje dokładnie jedną stronę pamięci, dzięki czemu zapisuje się w pojedynczej transakcji \textit{Page Write}. Wszystkie pola 16-bitowe leżą na parzystych offsetach (brak niejawnego paddingu struktury). Superblock zapisywany jest wyłącznie podczas formatowania pamięci i nie jest modyfikowany przy dopisywaniu logów.
+
+\vspace{0.25cm}
+\noindent
+\begin{tabularx}{\textwidth}{@{} l l l l X @{}}
+\toprule
+\textbf{Offset} & \textbf{Rozmiar} & \textbf{Pole} & \textbf{Typ} & \textbf{Wartość / Opis} \\
+\midrule
+\texttt{0x00} & 4 B & \texttt{magic} & \texttt{char[4]} & Sygnatura formatu: \texttt{"WIMU"} (\texttt{0x57 0x49 0x4D 0x55}). \\
+\texttt{0x04} & 1 B & \texttt{version} & \texttt{uint8\_t} & Wersja binarnego układu danych (\texttt{1}). \\
+\texttt{0x05} & 1 B & \texttt{flags} & \texttt{uint8\_t} & Flagi stanu (domyślnie \texttt{0x00}, zapas na przyszłość). \\
+\texttt{0x06} & 2 B & \texttt{page\_size} & \texttt{uint16\_t} & Rozmiar strony EEPROM (\texttt{32}). \\
+\texttt{0x08} & 2 B & \texttt{total\_size} & \texttt{uint16\_t} & Całkowity rozmiar pamięci (\texttt{4096}). \\
+\texttt{0x0A} & 2 B & \texttt{config\_offset} & \texttt{uint16\_t} & Adres startowy partycji konfiguracji (\texttt{0x0020} = 32). \\
+\texttt{0x0C} & 2 B & \texttt{config\_size} & \texttt{uint16\_t} & Rozmiar partycji konfiguracji w bajtach (\texttt{128}). \\
+\texttt{0x0E} & 2 B & \texttt{log\_offset} & \texttt{uint16\_t} & Adres startowy bufora logów (\texttt{0x00A0} = 160). \\
+\texttt{0x10} & 2 B & \texttt{log\_size} & \texttt{uint16\_t} & Rozmiar partycji logów w bajtach (\texttt{3936}). \\
+\texttt{0x12} & 2 B & \texttt{log\_record\_size} & \texttt{uint16\_t} & Stały rozmiar pojedynczego rekordu logu (\texttt{16}). \\
+\texttt{0x14} & 10 B & \texttt{reserved} & \texttt{uint8\_t[10]} & Bajty zarezerwowane, wypełnione zerami (\texttt{0x00}). \\
+\texttt{0x1E} & 2 B & \texttt{crc16} & \texttt{uint16\_t} & Suma kontrolna CRC-16 liczona po bajtach \texttt{0x00..0x1D} (30 B). \\
+\bottomrule
+\end{tabularx}
+\vspace{0.25cm}
+
+\subsection{Partycja konfiguracyjna (\texttt{0x0020 -- 0x009F}, 128 B)}
+Partycja przechowuje zwięzłe dane konfiguracyjne bez narzutu tekstowych nazw kluczy w pamięci EEPROM:
+
+\vspace{0.25cm}
+\noindent
+\begin{tabularx}{\textwidth}{@{} l l l l X @{}}
+\toprule
+\textbf{Offset} & \textbf{Rozmiar} & \textbf{Pole} & \textbf{Typ} & \textbf{Opis} \\
+\midrule
+\texttt{0x00} & 126 B & \texttt{data} & \texttt{uint8\_t[126]} & Spakowane wartości parametrów umieszczone pod stałymi offsetami (nieużywane bajty wyzerowane). \\
+\texttt{0x7E} & 2 B & \texttt{crc16} & \texttt{uint16\_t} & Suma kontrolna CRC-16 liczona po bajtach \texttt{0x00..0x7D} (126 B). \\
+\bottomrule
+\end{tabularx}
+\vspace{0.25cm}
+
+\begin{itemize}
+    \item \textbf{Dostęp klucz--wartość (Schema Registry):} po stronie aplikacji definiowana jest tablica schematu mapująca nazwę parametru (np. \texttt{"time\_log\_spacing"}) na trójkę \texttt{(offset, rozmiar, typ)}. Pozwala to korzystać z wygodnego API \texttt{set/get} z automatyczną walidacją typu i rozmiaru przy zerowym koszcie pamięciowym nazw kluczy w EEPROM.
+    \item \textbf{Oszczędzanie cykli zapisu:} przy modyfikacji pojedynczego parametru przeliczane jest \texttt{crc16} całego bloku, jednak dzięki mechanizmowi \textit{read-before-write} w sterowniku 24LC32A fizycznie zapisywane są wyłącznie zmienione strony (najczęściej 1--2 strony).
+\end{itemize}
+
+\subsection{Bufor kołowy logów (\texttt{0x00A0 -- 0x0FFF}, 3936 B)}
+Partycja mieści dokładnie \textbf{246 rekordów po 16 bajtów} (po 2 pełne rekordy w każdej 32-bajtowej stronie, bez dzielenia wpisu między stronami). Przy częstotliwości zapisu 1 log co 12 minut pozwala to przechowywać ponad \textbf{49 godzin (ponad 2 pełne doby)} historii; przy interwale 15 minut ponad 2,5 doby.
+
+\vspace{0.25cm}
+\noindent
+\begin{tabularx}{\textwidth}{@{} l l l l X @{}}
+\toprule
+\textbf{Offset} & \textbf{Rozmiar} & \textbf{Pole} & \textbf{Typ} & \textbf{Opis} \\
+\midrule
+\texttt{0x00} & 4 B & \texttt{timestamp} & \texttt{uint32\_t} & Znacznik czasu (Unix timestamp w sekundach lub \texttt{uptime\_ms}). \\
+\texttt{0x04} & 2 B & \texttt{seq} & \texttt{uint16\_t} & Rosnący numer sekwencyjny (\texttt{0..65534}; \texttt{0xFFFF} = pusty slot). \\
+\texttt{0x06} & 1 B & \texttt{meta} & \texttt{uint8\_t} & Pole spakowane bitowo: bity \texttt{[7..3]} = \texttt{event\_type} (0--31), bity \texttt{[2..0]} = \texttt{level} (\texttt{0=DEBUG..4=CRITICAL}). \\
+\texttt{0x07} & 8 B & \texttt{payload} & \texttt{uint8\_t[8]} & Dane binarne zdarzenia (np. dwie wartości 32-bitowe \texttt{float}/\texttt{int32\_t} w jednym wpisie). \\
+\texttt{0x0F} & 1 B & \texttt{crc8} & \texttt{uint8\_t} & Suma kontrolna CRC-8 liczona po bajtach \texttt{0x00..0x0E} (15 B). \\
+\bottomrule
+\end{tabularx}
+\vspace{0.25cm}
 
 \noindent
-\textit{Uwaga:} Podział na strefy jest wstępny i może zostać skorygowany na etapie implementacji po ustaleniu ostatecznego rozmiaru pojedynczego rekordu logu oraz liczby parametrów konfiguracyjnych.
-
-\section{Opis poszczególnych sekcji}
-
-\subsection{Superblock (\texttt{0x0000 -- 0x001F})}
-Nagłówek umieszczony na początku pamięci służy do identyfikacji formatu oraz sprawdzenia, czy układ został już poprawnie zainicjalizowany:
+\textbf{Odtwarzanie stanu bufora kołowego i zawijanie licznika \texttt{seq}:}
 \begin{itemize}
-    \item \textbf{Magic signature:} stały ciąg bajtów pozwalający odróżnić zainicjalizowaną strukturę od surowej pamięci (wypełnionej wartościami \texttt{0xFF}) lub obcych danych.
-    \item \textbf{Wersja formatu:} numer wersji układu danych na wypadek zmian struktury w kolejnych etapach.
-    \item \textbf{Flagi stanu:} podstawowa informacja o stanie systemu (np. poprawne zamknięcie, flaga inicjalizacji).
-    \item \textbf{Offsety i rozmiary obszarów:} opis położenia strefy konfiguracji oraz bufora kołowego.
-    \item \textbf{CRC16:} suma kontrolna liczona po polach nagłówka w celu wykrycia uszkodzeń metadanych.
+    \item \textbf{Brak zapisu wskaźnika w Superblocku:} bieżąca pozycja zapisu odtwarzana jest przy starcie poprzez jednorazowe przeskanowanie 246 slotów i znalezienie poprawnego rekordu (zgodne CRC-8, \texttt{seq != 0xFFFF}) o najnowszym numerze \texttt{seq}.
+    \item \textbf{Arytmetyka modularna (RFC 1982):} numer \texttt{seq} inkrementuje się modulo \texttt{65535} (\texttt{0..65534}, wartość \texttt{0xFFFF} zarezerwowana dla pustego slotu). Ponieważ $65535 > 2 \times 246$, porównanie dwóch rekordów $a$ i $b$ jednoznacznie określa nowszy wpis nawet po przepełnieniu licznika: $a$ jest nowszy od $b$, gdy $((a - b + 65535) \bmod 65535) \in [1, 32767]$.
+    \item \textbf{Zawijanie bufora:} kolejny wpis zapisywany jest w slocie $(\text{last\_slot} + 1) \bmod 246$ z numerem $(\text{last\_seq} + 1) \bmod 65535$. Zapewnia to równomierne rozłożenie zużycia po wszystkich 123 stronach (\textit{wear leveling}).
+    \item \textbf{Interpretacja \texttt{payload}:} typ zdarzenia \texttt{event\_type} definiowany jest w aplikacji (np. pomiar temperatury jako 4-bajtowy \texttt{float} + 1-bajtowe ID czujnika), co pozwala używać stałych, zwartych rekordów bez marnowania miejsca na napisy.
 \end{itemize}
 
-\subsection{Strefa konfiguracji (\texttt{0x0020 -- 0x00FF})}
-Wydzielony obszar o wielokrotności rozmiaru strony (7 stron po 32 B) przeznaczony na rzadko zmieniane ustawienia urządzenia. Zabezpieczenie bloku sumą \textbf{CRC16} pozwala wykryć przerwanie zapisu (np. zanik zasilania w trakcie aktualizacji ustawień).
+\section{Sumy kontrolne i wykrywanie inicjalizacji pamięci}
 
-\subsection{Bufor kołowy logów (\texttt{0x0100 -- 0x0FFF})}
-Przestrzeń 3840 bajtów działająca jako bufor cykliczny (\textit{ring buffer}) dla zdarzeń systemowych:
+\subsection{Parametry algorytmów CRC}
 \begin{itemize}
-    \item \textbf{Stały rozmiar rekordu:} np. 16 B lub 32 B (dzielnik rozmiaru strony 32 B), dzięki czemu pojedynczy wpis mieści się w jednej stronie EEPROM i nie wymaga dzielenia zapisu między dwie strony.
-    \item \textbf{Zawijanie (wrap-around):} po zapełnieniu obszaru do adresu \texttt{0x0FFF} kolejne wpisy nadpisują najstarsze rekordy od początku strefy (\texttt{0x0100}).
-    \item \textbf{Lekka weryfikacja CRC8:} każdy rekord przechowuje własną sumę \textbf{CRC8}, co minimalizuje narzut pamięciowy (1 bajt na rekord) i pozwala pominąć uszkodzony wpis przy odczycie historii.
+    \item \textbf{CRC-16/CCITT-FALSE} (Superblock oraz partycja konfiguracji): wielomian \texttt{0x1021}, wartość początkowa \texttt{0xFFFF}, bez odbicia bitów (\textit{RefIn = false, RefOut = false}), \texttt{XorOut = 0x0000}.
+    \item \textbf{CRC-8/SMBUS} (rekordy logów): wielomian \texttt{0x07}, wartość początkowa \texttt{0x00}, bez odbicia bitów, \texttt{XorOut = 0x00}.
 \end{itemize}
 
-\section{Architektura oprogramowania (warstwa HAL)}
-W projekcie przyjęto podział warstwowy oddzielający logikę formatu danych od niskopoziomowego dostępu do sprzętu Raspberry Pi 5:
+\subsection{Procedura automatycznego wykrywania stanu pamięci (\texttt{mount})}
+Przy uruchomieniu warstwa logiczna wykonuje kolejno:
+\begin{enumerate}[itemsep=2pt, topsep=4pt]
+    \item Odczyt pierwszych 32 bajtów (\texttt{0x0000 -- 0x001F}) jako \texttt{Superblock}.
+    \item Weryfikację: zgodność \texttt{magic == "WIMU"}, obsługiwana \texttt{version == 1}, poprawność \texttt{crc16} oraz spójność granic partycji ($\le 4096$ B).
+    \item Jeśli weryfikacja \textbf{powiedzie się}: pamięć jest uznawana za zainicjalizowaną; następuje sprawdzenie CRC-16 partycji konfiguracji oraz skan bufora logów w celu wyznaczenia aktualnego indeksu zapisu i ostatniego \texttt{seq}.
+    \item Jeśli weryfikacja \textbf{nie powiedzie się} (np. pamięć fabrycznie pusta \texttt{0xFF} lub uszkodzony nagłówek): system wykrywa stan niezainicjalizowany i umożliwia automatyczne lub ręczne sformatowanie (\texttt{eraseAll()} + zapis nowego \texttt{Superblock} i domyślnej konfiguracji z aktualnym \texttt{CRC-16}).
+\end{enumerate}
+
+\section{Architektura warstwowa projektu}
 \begin{itemize}
-    \item \textbf{Warstwa HAL (Hardware Abstraction Layer):} interfejsy niskopoziomowe obsługujące magistralę I2C (\texttt{/dev/i2c-1}), dzielenie zapisów na strony 32-bajtowe, oczekiwanie na zakończenie cyklu zapisu oraz sterowanie pinem \texttt{WP} przez \texttt{libgpiod}.
-    \item \textbf{Warstwa logiczna pamięci:} obsługa superblocka, serializacja konfiguracji, logika bufora kołowego oraz wyliczanie i weryfikacja sum kontrolnych CRC8/CRC16.
-    \item \textbf{Warstwa aplikacji:} udostępnienie prostych operacji zapisu zdarzeń, odczytu historii oraz aktualizacji konfiguracji bez znajomości szczegółów sprzętowych układu 24LC32A.
+    \item \textbf{Warstwa magistral (\texttt{drivers/bus}):} ogólne, niezależne od układu sterowniki \texttt{I2CDriver} (\texttt{Write}, \texttt{Read}, \texttt{WriteRead}, \texttt{Probe}) oraz \texttt{GpioDriver} (rejestracja pinów w mapie, \texttt{ReadPin}, \texttt{WritePin}, przywracanie stanu początkowego w destruktorze).
+    \item \textbf{Warstwa urządzenia (\texttt{drivers/device/eeprom24LC32A}):} sterownik \texttt{Eeprom24LC32A} ukrywający stronicowanie 32 B, adresowanie 2-bajtowe, sterowanie pinem \texttt{WP}, \textit{ACK polling}, pomijanie niezmienionych stron oraz \texttt{eraseAll}/\texttt{dumpMemory}.
+    \item \textbf{Warstwa systemu plików / storage:} obsługa \texttt{Superblock}, walidacja inicjalizacji (\texttt{mount}/\texttt{format}), konfiguracja oparta o schemat offsetów, bufor kołowy logów oraz wyliczanie CRC-8 i CRC-16.
 \end{itemize}
 
 \end{document}
