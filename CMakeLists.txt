@@ -48,6 +48,18 @@ target_compile_options(eeprom_driver PRIVATE
 )
 target_link_libraries(eeprom_driver PUBLIC i2c_driver gpio_driver)
 
+add_library(storage_utils STATIC
+    src/storage/utils/crc.h
+    src/storage/utils/crc.cpp
+)
+
+target_include_directories(storage_utils PUBLIC src)
+target_compile_options(storage_utils PRIVATE
+    -Wall
+    -Wextra
+    -Wpedantic
+)
+
 add_executable(eeprom_app
     src/main.cpp
 )
@@ -57,4 +69,29 @@ target_compile_options(eeprom_app PRIVATE
     -Wextra
     -Wpedantic
 )
-target_link_libraries(eeprom_app PRIVATE eeprom_driver)
+target_link_libraries(eeprom_app PRIVATE eeprom_driver storage_utils)
+
+include(FetchContent)
+FetchContent_Declare(
+    googletest
+    URL https://github.com/google/googletest/archive/refs/tags/v1.15.2.zip
+    DOWNLOAD_EXTRACT_TIMESTAMP TRUE
+)
+set(INSTALL_GTEST OFF CACHE BOOL "" FORCE)
+FetchContent_MakeAvailable(googletest)
+
+enable_testing()
+include(GoogleTest)
+
+add_executable(storage_tests
+    src/storage/utils/ut/crc_test.cpp
+)
+
+target_compile_options(storage_tests PRIVATE
+    -Wall
+    -Wextra
+    -Wpedantic
+)
+target_link_libraries(storage_tests PRIVATE storage_utils GTest::gtest_main)
+
+gtest_discover_tests(storage_tests)
