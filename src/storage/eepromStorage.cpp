@@ -1,7 +1,7 @@
 #include "eepromStorage.h"
 
 #include "config/superblockConfig.h"
-#include "data_types/config_block.h"
+#include "config/configblock.h"
 #include "data_types/log_record.h"
 
 #include <cstring>
@@ -65,6 +65,15 @@ MountStatus EepromStorage::validateSuperblock(const Superblock& sb) const {
     return MountStatus::OK;
 }
 
+MountStatus EepromStorage::validateConfigblock(const ConfigBlock& cb) const {
+    std::span<const uint8_t> cb_bytes(reinterpret_cast<const uint8_t*>(&cb), sizeof(ConfigBlock) - sizeof(cb.crc));
+    if (cb.crc != Crc::crc16(cb_bytes)) {
+        return MountStatus::CORRUPTED_CONFIG;
+    }
+
+    return MountStatus::OK;
+}
+
 MountStatus EepromStorage::mount() {
     isMounted = false;
 
@@ -80,14 +89,27 @@ MountStatus EepromStorage::mount() {
         return MountStatus::UNINITIALIZED;
     }
 
-    MountStatus validation = validateSuperblock(sb);
-    if (validation == MountStatus::OK) {
-        superblock = sb;
-        isMounted = true;
-        return MountStatus::OK;
-    } else {
-        return validation;
+    MountStatus status = validateSuperblock(sb);
+    if (status != MountStatus::OK) {
+        return status;
     }
+
+    ConfigBlock cb{};
+    std::span<uint8_t> cb_bytes(reinterpret_cast<uint8_t*>(&cb), sizeof(ConfigBlock));
+
+    if (!eeprom24LC32A.read(cb_bytes, sb.config_offset)) {
+        return MountStatus::IO_ERROR;
+    }
+
+    status = validateConfigblock(cb);
+    if (status != MountStatus::OK) {
+        return status;
+    }
+ 
+    superblock = sb;
+    configblock = cb;
+    isMounted = true;
+    return MountStatus::OK;
 }
 
 bool EepromStorage::format() {
@@ -104,5 +126,68 @@ bool EepromStorage::format() {
         return false;
     }
 
+    ConfigBlock cb = storage_configblock::getConfiguredConfig();
+    std::span<const uint8_t> cb_bytes(reinterpret_cast<const uint8_t*>(&cb), sizeof(ConfigBlock));
+
+    if (!eeprom24LC32A.write(cb_bytes, storage_superblock::kConfigOffset)) {
+        return false;
+    }
+
+    return true;
+}
+
+bool EepromStorage::formatConfig() {
+    isMounted = false;
+
+    ConfigBlock cb = storage_configblock::getConfiguredConfig();
+    std::span<const uint8_t> cb_bytes(reinterpret_cast<const uint8_t*>(&cb), sizeof(ConfigBlock));
+
+    if (!eeprom24LC32A.write(cb_bytes, storage_superblock::kConfigOffset)) {
+        return false;
+    }
+
+    return true;
+}
+
+std::optional<ConfigBlock> EepromStorage::getConfig() {
+    if (!isMounted) {
+        return std::nullopt;
+    }
+
+    ConfigBlock cb{};
+    std::span<uint8_t> cb_bytes(reinterpret_cast<uint8_t*>(&cb), sizeof(ConfigBlock));
+
+    if (!eeprom24LC32A.read(cb_bytes, superblock.config_offset)) {
+        return std::nullopt;
+    }
+
+    if (validateConfigblock(cb) != MountStatus::OK) {
+        isMounted = false;
+        return std::nullopt;
+    }
+
+    configblock = cb;
+    return configblock;
+}
+
+bool EepromStorage::saveConfig(ConfigBlock cfg) {
+    if (!isMounted) {
+        return false;
+    }
+
+    cfg.device_name[sizeof(cfg.device_name) - 1] = '\0';
+
+    std::span<const uint8_t> crc_bytes(
+        reinterpret_cast<const uint8_t*>(&cfg),
+        sizeof(ConfigBlock) - sizeof(cfg.crc)
+    );
+    cfg.crc = Crc::crc16(crc_bytes);
+
+    std::span<const uint8_t> cb_bytes(reinterpret_cast<const uint8_t*>(&cfg), sizeof(ConfigBlock));
+    if (!eeprom24LC32A.write(cb_bytes, superblock.config_offset)) {
+        return false;
+    }
+
+    configblock = cfg;
     return true;
 }
