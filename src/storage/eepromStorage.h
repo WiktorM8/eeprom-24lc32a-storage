@@ -3,8 +3,10 @@
 #include "drivers/device/eeprom24LC32A/eeprom24LC32A.h"
 #include "storage/data_types/config_block.h"
 #include "storage/data_types/superblock.h"
+#include "storage/data_types/log_record.h"
 
 #include <optional>
+#include <vector>
 
 enum class MountStatus {
     OK = 0,
@@ -19,16 +21,25 @@ class EepromStorage {
     Eeprom24LC32A eeprom24LC32A;
     Superblock superblock{};
     ConfigBlock configblock{};
+    std::vector<LogRecord> logs;
     bool isMounted = false;
+
+    uint16_t nextLogSlot = 0;
+    uint16_t nextLogSeq = 0;
 
     MountStatus validateSuperblock(const Superblock& sb) const;
     MountStatus validateConfigblock(const ConfigBlock& cb) const;
+    bool isSeqNewer(uint16_t seqA, uint16_t seqB);
+    bool scanLogs();
  public:
     bool Initialize();
 
     MountStatus mount();
     bool format();
     bool formatConfig();
+    bool clearLogs();
+    bool appendLog(LogLevel level, EventType type, std::span<const uint8_t> payload = {}, uint32_t timestamp = 0);
+    std::optional<std::vector<LogRecord>> readLogs();
 
     std::optional<ConfigBlock> getConfig();
     bool saveConfig(ConfigBlock cfg);

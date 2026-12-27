@@ -2,9 +2,9 @@
 
 #include "config/superblockConfig.h"
 #include "config/configblock.h"
-#include "data_types/log_record.h"
 
 #include <cstring>
+#include <ctime>
 
 bool EepromStorage::Initialize() {
     if (!eeprom24LC32A.Initialize()) {
@@ -105,10 +105,16 @@ MountStatus EepromStorage::mount() {
     if (status != MountStatus::OK) {
         return status;
     }
- 
+
     superblock = sb;
     configblock = cb;
+
+    if (!scanLogs()) {
+        return MountStatus::IO_ERROR;
+    }
+
     isMounted = true;
+    
     return MountStatus::OK;
 }
 
@@ -133,6 +139,10 @@ bool EepromStorage::format() {
         return false;
     }
 
+    nextLogSlot = 0;
+    nextLogSeq = 0;
+    logs.clear();
+
     return true;
 }
 
@@ -145,6 +155,25 @@ bool EepromStorage::formatConfig() {
     if (!eeprom24LC32A.write(cb_bytes, storage_superblock::kConfigOffset)) {
         return false;
     }
+
+    return true;
+}
+
+bool EepromStorage::clearLogs() {
+    if (!isMounted) return false;
+
+    uint16_t logs_count = superblock.log_size / superblock.log_record_size;
+    logs.resize(logs_count);
+
+    std::span<uint8_t> logs_bytes(reinterpret_cast<uint8_t*>(logs.data()), sizeof(LogRecord)*logs_count);
+    std::fill(logs_bytes.begin(), logs_bytes.end(), 0xFF);
+
+    if (!eeprom24LC32A.write(logs_bytes, superblock.log_offset)) {
+        return false;
+    }
+
+    nextLogSlot = 0;
+    nextLogSeq = 0;
 
     return true;
 }
@@ -190,4 +219,131 @@ bool EepromStorage::saveConfig(ConfigBlock cfg) {
 
     configblock = cfg;
     return true;
+}
+
+bool EepromStorage::isSeqNewer(uint16_t seqA, uint16_t seqB) {
+    if (seqA == seqB) {
+        return false;
+    }
+    if (seqB == storage_superblock::kEmptySeq) {
+        return true;
+    }
+    uint32_t diff = (static_cast<uint32_t>(seqA) + storage_superblock::kSeqMod - seqB)
+                    % storage_superblock::kSeqMod;
+    return diff < (storage_superblock::kSeqMod / 2);
+}
+
+bool EepromStorage::scanLogs() {
+    uint16_t logs_count = superblock.log_size / superblock.log_record_size;
+    logs.resize(logs_count);
+
+    std::span<uint8_t> logs_bytes(reinterpret_cast<uint8_t*>(logs.data()), sizeof(LogRecord)*logs_count);
+    if (!eeprom24LC32A.read(logs_bytes, superblock.log_offset)) {
+        return false;
+    }
+
+    uint16_t newestSeq = logs[0].seq;
+    uint16_t newestSlot = 0;
+    bool foundAny = false;
+
+    for (int i = 0; i < logs_count; i++) {
+        if (logs[i].seq == storage_superblock::kEmptySeq) {
+            continue;
+        }
+
+        uint8_t crc = Crc::crc8(
+            std::span<const uint8_t>(
+                reinterpret_cast<const uint8_t*>(&logs[i]), 
+                sizeof(LogRecord) - sizeof(logs[i].crc)
+            )
+        );
+        if (crc != logs[i].crc) {
+            continue;
+        }
+
+        if (!foundAny || isSeqNewer(logs[i].seq, newestSeq)) {
+            newestSeq = logs[i].seq;
+            newestSlot = i;
+            foundAny = true;
+        }
+    }
+
+    if (!foundAny) {
+        nextLogSeq = 0;
+        nextLogSlot = 0;
+        return true;
+    }
+
+    nextLogSeq = (newestSeq + 1) % storage_superblock::kSeqMod;
+    nextLogSlot = (newestSlot + 1) % logs_count;
+    return true;
+}
+
+bool EepromStorage::appendLog(LogLevel level, EventType type, std::span<const uint8_t> payload, uint32_t timestamp) {
+    if (!isMounted) return false;
+
+    if (payload.size() > sizeof(LogRecord::payload)) return false;
+
+    if (configblock.min_log_level > static_cast<uint8_t>(level)) return true;
+
+    LogRecord newLog;
+
+    if (timestamp == 0) {
+        timestamp = static_cast<uint32_t>(std::time(nullptr));
+    }
+    newLog.timestamp = timestamp;
+
+    newLog.seq = nextLogSeq;
+    newLog.SetLogLevel(level);
+    newLog.SetEventType(type);
+    std::copy(payload.begin(), payload.end(), newLog.payload);
+    newLog.crc = Crc::crc8(std::span<uint8_t>(reinterpret_cast<uint8_t*>(&newLog), sizeof(LogRecord) - sizeof(newLog.crc)));
+
+    std::span<const uint8_t> newLogBytes(reinterpret_cast<const uint8_t*>(&newLog), sizeof(LogRecord));
+    if (!eeprom24LC32A.write(newLogBytes, superblock.log_offset + superblock.log_record_size * nextLogSlot)) {
+        return false;
+    }
+
+    logs[nextLogSlot] = newLog;
+
+    nextLogSeq = (nextLogSeq + 1) % storage_superblock::kSeqMod;
+    nextLogSlot = (nextLogSlot + 1) % (superblock.log_size / superblock.log_record_size);
+
+    return true;
+}
+
+std::optional<std::vector<LogRecord>> EepromStorage::readLogs() {
+    if (!isMounted) return std::nullopt;
+
+    uint16_t logs_count = superblock.log_size / superblock.log_record_size;
+    std::vector<LogRecord> all_logs(logs_count);
+    std::span<uint8_t> logs_bytes(reinterpret_cast<uint8_t*>(all_logs.data()), sizeof(LogRecord) * logs_count);
+
+    if (!eeprom24LC32A.read(logs_bytes, superblock.log_offset)) {
+        return std::nullopt;
+    }
+
+    std::vector<LogRecord> result;
+
+    for (int i = 0; i < logs_count; i++) {
+        uint16_t slot = (nextLogSlot + i) % logs_count;
+
+        if (all_logs[slot].seq == storage_superblock::kEmptySeq) {
+            continue;
+        }
+
+        uint8_t crc = Crc::crc8(
+            std::span<const uint8_t>(
+                reinterpret_cast<const uint8_t*>(&all_logs[slot]), 
+                sizeof(LogRecord) - sizeof(all_logs[slot].crc)
+            )
+        );
+        if (crc != all_logs[slot].crc) {
+            continue;
+        }
+
+        result.push_back(all_logs[slot]);
+    }
+
+    return result;
 }
