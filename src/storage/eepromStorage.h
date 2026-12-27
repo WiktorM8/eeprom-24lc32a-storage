@@ -5,6 +5,7 @@
 #include "storage/data_types/superblock.h"
 #include "storage/data_types/log_record.h"
 
+#include <array>
 #include <optional>
 #include <vector>
 
@@ -38,8 +39,10 @@ class EepromStorage {
     bool appendLog(LogLevel level, EventType type, std::span<const uint8_t> payload = {}, uint32_t timestamp = 0);
     std::optional<std::vector<LogRecord>> readLogs();
 
+    std::optional<Superblock> getSuperblock();
     std::optional<ConfigBlock> getConfig();
     bool saveConfig(ConfigBlock cfg);
+    std::optional<std::array<uint8_t, 4096>> dumpMemory();
 
     static MountStatus validateSuperblock(const Superblock& sb);
     static MountStatus validateConfigblock(const ConfigBlock& cb);

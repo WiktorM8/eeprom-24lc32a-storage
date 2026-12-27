@@ -347,3 +347,28 @@ std::optional<std::vector<LogRecord>> EepromStorage::readLogs() {
 
     return result;
 }
+
+std::optional<Superblock> EepromStorage::getSuperblock() {
+    if (!isMounted) {
+        return std::nullopt;
+    }
+
+    Superblock sb{};
+    std::span<uint8_t> sb_bytes(reinterpret_cast<uint8_t*>(&sb), sizeof(Superblock));
+
+    if (!eeprom24LC32A.read(sb_bytes, storage_superblock::kSuperblockOffset)) {
+        return std::nullopt;
+    }
+
+    if (validateSuperblock(sb) != MountStatus::OK) {
+        isMounted = false;
+        return std::nullopt;
+    }
+
+    superblock = sb;
+    return superblock;
+}
+
+std::optional<std::array<uint8_t, 4096>> EepromStorage::dumpMemory() {
+    return eeprom24LC32A.dumpMemory();
+}
