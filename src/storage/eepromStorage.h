@@ -27,9 +27,6 @@ class EepromStorage {
     uint16_t nextLogSlot = 0;
     uint16_t nextLogSeq = 0;
 
-    MountStatus validateSuperblock(const Superblock& sb) const;
-    MountStatus validateConfigblock(const ConfigBlock& cb) const;
-    bool isSeqNewer(uint16_t seqA, uint16_t seqB);
     bool scanLogs();
  public:
     bool Initialize();
@@ -43,4 +40,8 @@ class EepromStorage {
 
     std::optional<ConfigBlock> getConfig();
     bool saveConfig(ConfigBlock cfg);
+
+    static MountStatus validateSuperblock(const Superblock& sb);
+    static MountStatus validateConfigblock(const ConfigBlock& cb);
+    static bool isSeqNewer(uint16_t seqA, uint16_t seqB);
 };

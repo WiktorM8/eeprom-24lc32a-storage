@@ -14,7 +14,7 @@ bool EepromStorage::Initialize() {
     return true;
 }
 
-MountStatus EepromStorage::validateSuperblock(const Superblock& sb) const {
+MountStatus EepromStorage::validateSuperblock(const Superblock& sb) {
     if (std::memcmp(sb.magic_bytes, storage_superblock::kMagic, 4) != 0) {
         return MountStatus::CORRUPTED;
     }
@@ -65,7 +65,7 @@ MountStatus EepromStorage::validateSuperblock(const Superblock& sb) const {
     return MountStatus::OK;
 }
 
-MountStatus EepromStorage::validateConfigblock(const ConfigBlock& cb) const {
+MountStatus EepromStorage::validateConfigblock(const ConfigBlock& cb) {
     std::span<const uint8_t> cb_bytes(reinterpret_cast<const uint8_t*>(&cb), sizeof(ConfigBlock) - sizeof(cb.crc));
     if (cb.crc != Crc::crc16(cb_bytes)) {
         return MountStatus::CORRUPTED_CONFIG;

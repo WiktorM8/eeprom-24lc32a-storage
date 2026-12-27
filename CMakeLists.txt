@@ -98,6 +98,8 @@ include(GoogleTest)
 
 add_executable(storage_tests
     src/storage/utils/ut/crc_test.cpp
+    src/storage/data_types/ut/data_types_test.cpp
+    src/storage/ut/eeprom_storage_test.cpp
 )
 
 target_compile_options(storage_tests PRIVATE
@@ -105,6 +107,6 @@ target_compile_options(storage_tests PRIVATE
     -Wextra
     -Wpedantic
 )
-target_link_libraries(storage_tests PRIVATE storage_utils GTest::gtest_main)
+target_link_libraries(storage_tests PRIVATE eeprom_storage GTest::gtest_main)
 
 gtest_discover_tests(storage_tests)
