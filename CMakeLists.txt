@@ -73,6 +73,19 @@ target_compile_options(eeprom_storage PRIVATE
 )
 target_link_libraries(eeprom_storage PUBLIC eeprom_driver storage_utils)
 
+add_library(eeprom_cli STATIC
+    src/cli/eepromCli.h
+    src/cli/eepromCli.cpp
+)
+
+target_include_directories(eeprom_cli PUBLIC src)
+target_compile_options(eeprom_cli PRIVATE
+    -Wall
+    -Wextra
+    -Wpedantic
+)
+target_link_libraries(eeprom_cli PUBLIC eeprom_storage)
+
 add_executable(eeprom_app
     src/main.cpp
 )
@@ -82,7 +95,7 @@ target_compile_options(eeprom_app PRIVATE
     -Wextra
     -Wpedantic
 )
-target_link_libraries(eeprom_app PRIVATE eeprom_storage)
+target_link_libraries(eeprom_app PRIVATE eeprom_cli)
 
 include(FetchContent)
 FetchContent_Declare(
