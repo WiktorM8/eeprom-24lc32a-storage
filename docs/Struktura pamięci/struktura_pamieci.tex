@@ -19,7 +19,7 @@
 \title{\textbf{\color{accent}Specyfikacja binarnego układu pamięci EEPROM 24LC32A}\\
 \large Mini system plików z partycją konfiguracyjną i buforem kołowym zdarzeń}
 \author{Wersja 1.0 -- Specyfikacja docelowa}
-\date{23.12.2026}
+\date{27.12.2026}
 
 \begin{document}
 
@@ -48,7 +48,7 @@ Cała przestrzeń adresowa zostaje podzielona na trzy logiczne partycje wyrówna
 \midrule
 \textbf{Superblock} & \texttt{0x0000 -- 0x001F} & 0 (1 str.) & 32 B & Nagłówek formatu, układ partycji, sygnatura \textit{magic}, suma kontrolna \textbf{CRC-16}. \\
 \addlinespace
-\textbf{Konfiguracja} & \texttt{0x0020 -- 0x009F} & 1--4 (4 str.) & 128 B & Spakowane parametry binarne (126 B wg schematu w kodzie) + \textbf{CRC-16} (2 B). \\
+\textbf{Konfiguracja} & \texttt{0x0020 -- 0x009F} & 1--4 (4 str.) & 128 B & Struktura \texttt{ConfigBlock} (parametry urządzenia + zapas) i \textbf{CRC-16} (2 B). \\
 \addlinespace
 \textbf{Bufor logów} & \texttt{0x00A0 -- 0x0FFF} & 5--127 (123 str.) & 3936 B & Bufor kołowy: \textbf{246 rekordów po 16 B} (2 rekordy na stronę), każdy z własnym \textbf{CRC-8}. \\
 \bottomrule
@@ -83,23 +83,27 @@ Superblock zajmuje dokładnie jedną stronę pamięci, dzięki czemu zapisuje si
 \vspace{0.25cm}
 
 \subsection{Partycja konfiguracyjna (\texttt{0x0020 -- 0x009F}, 128 B)}
-Partycja przechowuje zwięzłe dane konfiguracyjne bez narzutu tekstowych nazw kluczy w pamięci EEPROM:
+Partycja przechowuje strukturę \texttt{ConfigBlock} o stałym rozmiarze 128 B (4 strony), zabezpieczoną sumą kontrolną CRC-16:
 
 \vspace{0.25cm}
 \noindent
 \begin{tabularx}{\textwidth}{@{} l l l l X @{}}
 \toprule
-\textbf{Offset} & \textbf{Rozmiar} & \textbf{Pole} & \textbf{Typ} & \textbf{Opis} \\
+\textbf{Offset} & \textbf{Rozmiar} & \textbf{Pole} & \textbf{Typ} & \textbf{Wartość domyślna / Opis} \\
 \midrule
-\texttt{0x00} & 126 B & \texttt{data} & \texttt{uint8\_t[126]} & Spakowane wartości parametrów umieszczone pod stałymi offsetami (nieużywane bajty wyzerowane). \\
-\texttt{0x7E} & 2 B & \texttt{crc16} & \texttt{uint16\_t} & Suma kontrolna CRC-16 liczona po bajtach \texttt{0x00..0x7D} (126 B). \\
+\texttt{0x00} & 16 B & \texttt{device\_name} & \texttt{char[16]} & Nazwa urządzenia (zakończona \texttt{'\textbackslash 0'}, domyślnie \texttt{"Eeprom-config"}). \\
+\texttt{0x10} & 4 B & \texttt{temp\_warn\_c} & \texttt{float} & Próg ostrzeżenia temperatury CPU w $^\circ\text{C}$ (domyślnie \texttt{45.0}). \\
+\texttt{0x14} & 2 B & \texttt{log\_interval\_sec} & \texttt{uint16\_t} & Interwał logowania w sekundach (domyślnie \texttt{1800}). \\
+\texttt{0x16} & 1 B & \texttt{min\_log\_level} & \texttt{uint8\_t} & Minimalny poziom zapisywanych logów (\texttt{0=DEBUG..4=CRITICAL}, dom. \texttt{0}). \\
+\texttt{0x17} & 103 B & \texttt{reserved} & \texttt{uint8\_t[103]} & Zapas wyzerowany (\texttt{0x00}) na przyszłe parametry bez zmiany partycji. \\
+\texttt{0x7E} & 2 B & \texttt{crc} & \texttt{uint16\_t} & Suma kontrolna CRC-16 liczona po bajtach \texttt{0x00..0x7D} (126 B). \\
 \bottomrule
 \end{tabularx}
 \vspace{0.25cm}
 
 \begin{itemize}
-    \item \textbf{Dostęp klucz--wartość (Schema Registry):} po stronie aplikacji definiowana jest tablica schematu mapująca nazwę parametru (np. \texttt{"time\_log\_spacing"}) na trójkę \texttt{(offset, rozmiar, typ)}. Pozwala to korzystać z wygodnego API \texttt{set/get} z automatyczną walidacją typu i rozmiaru przy zerowym koszcie pamięciowym nazw kluczy w EEPROM.
-    \item \textbf{Oszczędzanie cykli zapisu:} przy modyfikacji pojedynczego parametru przeliczane jest \texttt{crc16} całego bloku, jednak dzięki mechanizmowi \textit{read-before-write} w sterowniku 24LC32A fizycznie zapisywane są wyłącznie zmienione strony (najczęściej 1--2 strony).
+    \item \textbf{Oszczędzanie cykli zapisu:} przy modyfikacji pojedynczego parametru przeliczane jest \texttt{crc} całego bloku, jednak dzięki mechanizmowi \textit{read-before-write} w sterowniku 24LC32A fizycznie zapisywane są wyłącznie zmienione strony (zwykle 1--2 strony).
+    \item \textbf{Niezależna naprawa:} uszkodzenie CRC samej konfiguracji zgłaszane jest osobnym statusem \texttt{CORRUPTED\_CONFIG} i pozwala przywrócić domyślną konfigurację (\texttt{formatConfig()}) bez utraty zgromadzonych logów.
 \end{itemize}
 
 \subsection{Bufor kołowy logów (\texttt{0x00A0 -- 0x0FFF}, 3936 B)}
@@ -150,7 +154,8 @@ Przy uruchomieniu warstwa logiczna wykonuje kolejno:
 \begin{itemize}
     \item \textbf{Warstwa magistral (\texttt{drivers/bus}):} ogólne, niezależne od układu sterowniki \texttt{I2CDriver} (\texttt{Write}, \texttt{Read}, \texttt{WriteRead}, \texttt{Probe}) oraz \texttt{GpioDriver} (rejestracja pinów w mapie, \texttt{ReadPin}, \texttt{WritePin}, przywracanie stanu początkowego w destruktorze).
     \item \textbf{Warstwa urządzenia (\texttt{drivers/device/eeprom24LC32A}):} sterownik \texttt{Eeprom24LC32A} ukrywający stronicowanie 32 B, adresowanie 2-bajtowe, sterowanie pinem \texttt{WP}, \textit{ACK polling}, pomijanie niezmienionych stron oraz \texttt{eraseAll}/\texttt{dumpMemory}.
-    \item \textbf{Warstwa systemu plików / storage:} obsługa \texttt{Superblock}, walidacja inicjalizacji (\texttt{mount}/\texttt{format}), konfiguracja oparta o schemat offsetów, bufor kołowy logów oraz wyliczanie CRC-8 i CRC-16.
+    \item \textbf{Warstwa systemu plików / storage (\texttt{storage}):} klasa \texttt{EepromStorage} (\texttt{mount}, \texttt{format}, \texttt{formatConfig}, \texttt{clearLogs}, \texttt{getConfig}/\texttt{saveConfig}, \texttt{appendLog}/\texttt{readLogs}), struktury binarne (\texttt{Superblock}, \texttt{ConfigBlock}, \texttt{LogRecord}), moduł \texttt{Crc} (CRC-8 i CRC-16) oraz zestaw 28 testów jednostkowych GoogleTest.
+    \item \textbf{Warstwa aplikacji (\texttt{cli}):} interaktywny interfejs wiersza poleceń \texttt{EepromCli} umożliwiający podgląd statusu, modyfikację konfiguracji, logowanie zdarzeń (w tym odczyt temperatury CPU Raspberry Pi 5), przeglądanie historii logów oraz zrzut szesnastkowy pamięci.
 \end{itemize}
 
 \end{document}
